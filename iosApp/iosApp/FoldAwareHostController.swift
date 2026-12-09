@@ -36,6 +36,9 @@ final class FoldAwareHostController: UIViewController {
         layoutContent()
         content.didMove(toParent: self)
 
+        // The hinge APIs ship with the iOS 27 SDK (Swift 6.4). Older toolchains,
+        // such as the CI runners, build the app without iPhone Duo support.
+        #if compiler(>=6.4)
         if #available(iOS 27.1, *) {
             let interaction = UIHingeInteraction { [weak self] _, update in
                 let status = update.hinge?.status.rawValue ?? 0
@@ -48,6 +51,7 @@ final class FoldAwareHostController: UIViewController {
             }
             view.addInteraction(interaction)
         }
+        #endif
     }
 
     override func viewDidLayoutSubviews() {
@@ -87,6 +91,7 @@ final class FoldAwareHostController: UIViewController {
     override var childForScreenEdgesDeferringSystemGestures: UIViewController? { content }
 
     private func publishFold() {
+        #if compiler(>=6.4)
         guard #available(iOS 27.1, *) else { return }
         let fold = view.reservedRegions(kind: .division, options: .includeInactive).first
         guard let fold, hingeStatus != UIHinge.Status.closed.rawValue else {
@@ -103,5 +108,6 @@ final class FoldAwareHostController: UIViewController {
             isSeparating: fold.isActive,
             isHalfOpened: hingeStatus == UIHinge.Status.partiallyOpen.rawValue
         )
+        #endif
     }
 }
