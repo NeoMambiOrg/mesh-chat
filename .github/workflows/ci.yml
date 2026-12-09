@@ -33,9 +33,19 @@ jobs:
 
   ios:
     name: iOS build
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode 27 (the fold-aware code needs the iOS 27 SDK)
+        run: |
+          xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$xcode" ]; then
+            echo "Xcode 27 is not installed on this runner:" >&2
+            ls -d /Applications/Xcode*.app >&2
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
