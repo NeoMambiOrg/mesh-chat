@@ -1,6 +1,6 @@
 [versions]
 freedom-mesh = "0.1.0"
-agp = "9.5.0"
+agp = "9.5.3"
 android-compileSdk = "37"
 # Compose Multiplatform 1.13 needs Android API 37.1 to compile against.
 android-compileSdkMinor = "1"
