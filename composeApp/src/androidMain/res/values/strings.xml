@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Mesh Chat</string>
+    <string name="mesh_notification_title">mesh activa</string>
+    <string name="mesh_notification_text">Conectado a la red Bluetooth cercana</string>
+</resources>

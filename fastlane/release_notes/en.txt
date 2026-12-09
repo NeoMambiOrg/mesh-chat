@@ -1,0 +1,4 @@
+• Mesh Chat is now free software (GPL) built on the open Freedom Mesh SDK.
+• New QR code scanner that does not depend on Google services.
+• No Firebase: the app sends no analytics or crash reports.
+• iPhone now reads compressed messages sent from Android correctly.

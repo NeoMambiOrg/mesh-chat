@@ -1,0 +1,14 @@
+# App identifiers in each store.
+# Secrets (service account, API key) are passed through environment variables
+# defined in fastlane/.env (see fastlane/.env.example and RELEASING.md).
+
+# ---- iOS / App Store Connect ----
+app_identifier("com.neomambi.mesh.chat")   # iOS bundle ID
+apple_id(ENV["FASTLANE_APPLE_ID"])          # Apple ID (optional with an API key)
+team_id("J9N956RTD9")                       # Apple Developer Team ID
+
+# ---- Android / Google Play ----
+for_platform :android do
+  package_name("com.neomambi.meshchat")     # Google Play applicationId
+  json_key_file(ENV["SUPPLY_JSON_KEY"])     # Path to the service account JSON
+end

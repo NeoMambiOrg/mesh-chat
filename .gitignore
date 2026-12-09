@@ -1,0 +1,71 @@
+# Gradle / Kotlin
+.gradle/
+**/build/
+!src/**/build/
+.kotlin/
+local.properties
+*.hprof
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.fleet/
+*.swp
+.DS_Store
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+!*.xcodeproj/project.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+**/xcshareddata/WorkspaceSettings.xcsettings
+
+# Ruby / fastlane generated files
+vendor/bundle/
+.bundle/
+node_modules/
+fastlane/report.xml
+fastlane/README.md
+fastlane/test_output/
+fastlane/metadata/
+fastlane/screenshots/
+fastlane/*.ipa
+fastlane/*.dSYM.zip
+
+# Secrets and signing material — never commit
+fastlane/.env
+fastlane/keys/
+fastlane/keys
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.p12
+*.p8
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+play-store-service-account.json
+*service-account*.json
+google-services.json
+GoogleService-Info.plist
+.env
+.env.*
+!.env.example
+!fastlane/.env.example
+
+# Build outputs and logs
+*.apk
+*.aab
+*.ipa
+*.log

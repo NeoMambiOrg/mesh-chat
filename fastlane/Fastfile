@@ -1,0 +1,406 @@
+# Fastfile para Neo Mambi Mesh Chat (Kotlin Multiplatform).
+#
+#   Android  ->  compila el AAB con Gradle y lo sube a Google Play.
+#   iOS      ->  compila el .ipa con gym y lo sube a TestFlight / App Store.
+#
+# Los secretos se leen de variables de entorno; fastlane carga automáticamente
+# fastlane/.env (see fastlane/.env.example and RELEASING.md).
+# Fastlane ejecuta con el directorio de trabajo en la raíz del repo, así que
+# todas las rutas de aquí son relativas a esa raíz.
+#
+# RELEASE PROCESS: see RELEASING.md (mandatory checklist).
+#
+# Uso típico:
+#   bundle exec fastlane validate            # valida versiones/notas
+#   bundle exec fastlane android internal    # sube Android a pruebas internas
+#   bundle exec fastlane ios beta            # sube iOS a TestFlight
+#   bundle exec fastlane release_all         # producción Android + iOS (sincronizadas)
+
+require "fileutils"
+
+opt_out_usage
+skip_docs
+
+# `xcodebuild -showBuildSettings` can be slow on this project (it builds the
+# Kotlin framework). Raise the timeout/retries so gym does not fail early
+# ("timed out after 4 retries").
+ENV["FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT"] ||= "180"
+ENV["FASTLANE_XCODEBUILD_SETTINGS_RETRIES"] ||= "5"
+
+# --- Rutas y config ---
+ANDROID_GRADLE    = "composeApp/build.gradle.kts"
+IOS_PBXPROJ       = "iosApp/iosApp.xcodeproj/project.pbxproj"
+RELEASE_NOTES_ES  = "fastlane/release_notes/es.txt"
+ANDROID_PACKAGE   = "com.neomambi.meshchat"
+IOS_BUNDLE_ID     = "com.neomambi.mesh.chat"
+APPLE_TEAM_ID     = "J9N956RTD9"
+# Locales de las tiendas para las notas de release (ajustar al idioma principal
+# de cada ficha si difiere). Se pueden sobreescribir por variable de entorno.
+PLAY_LOCALE       = ENV["PLAY_RELEASE_LOCALE"]     || "es-US"
+APPSTORE_LOCALE   = ENV["APPSTORE_RELEASE_LOCALE"] || "es-MX"
+
+# Fastlane no siempre corre desde la raíz del repo (las lanes genéricas corren
+# desde fastlane/). Anclamos todas las rutas a la raíz para leer/escribir bien.
+ROOT = File.expand_path("..", __dir__)
+def repo_path(rel)
+  File.expand_path(rel, ROOT)
+end
+
+def asc_api_key
+  app_store_connect_api_key(
+    key_id: ENV.fetch("ASC_KEY_ID"),
+    issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+    key_filepath: ENV.fetch("ASC_KEY_FILEPATH"),
+    in_house: false
+  )
+end
+
+# Instala el certificado Apple Distribution y un perfil de App Store para
+# IOS_BUNDLE_ID que lo incluya: reutiliza los existentes y crea solo lo que
+# falte (no revoca nada). Devuelve el nombre del perfil instalado.
+APPSTORE_PROFILE = "#{IOS_BUNDLE_ID} AppStore"
+
+def ios_signing!
+  api_key = asc_api_key
+  get_certificates(api_key: api_key, development: false, platform: "ios")
+  get_provisioning_profile(
+    api_key: api_key,
+    app_identifier: IOS_BUNDLE_ID,
+    platform: "ios"
+  )
+  Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SIGH_NAME] || APPSTORE_PROFILE
+end
+
+# Opciones de compilación del .ipa de iOS (compartidas por la lane de build y
+# por release_all para no duplicar la configuración de firma).
+def ios_build_options
+  {
+    project: repo_path("iosApp/iosApp.xcodeproj"),
+    scheme: "iosApp",
+    configuration: "Release",
+    export_method: "app-store",
+    export_team_id: APPLE_TEAM_ID,
+    output_directory: repo_path("iosApp/build/ipa"),
+    clean: true,
+    xcargs: "-allowProvisioningUpdates",
+    export_options: {
+      # Firma manual con el certificado de distribución + perfil de App Store
+      # que deja instalados ios_signing! (si no se llamó, el nombre por defecto).
+      signingStyle: "manual",
+      signingCertificate: "Apple Distribution",
+      provisioningProfiles: { IOS_BUNDLE_ID => Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SIGH_NAME] || APPSTORE_PROFILE },
+      manageAppVersionAndBuildNumber: false,
+      # REQUIRED: with uploadSymbols=true the export fails with "Copy failed"
+      # (Xcode gets stuck copying a dSYM of the Kotlin framework).
+      uploadSymbols: false
+    }
+  }
+end
+
+# ---------------------------------------------------------------------------
+# VALIDATIONS (see RELEASING.md)
+# ---------------------------------------------------------------------------
+def android_versions
+  t = File.read(repo_path(ANDROID_GRADLE))
+  { name: t[/versionName\s*=\s*"([^"]+)"/, 1], code: t[/versionCode\s*=\s*(\d+)/, 1] }
+end
+
+def ios_versions
+  t = File.read(repo_path(IOS_PBXPROJ))
+  { name: t[/MARKETING_VERSION = ([0-9][0-9A-Za-z.\-]*)/, 1], code: t[/CURRENT_PROJECT_VERSION = ([0-9]+)/, 1] }
+end
+
+# Regla: Android e iOS SIEMPRE con el mismo versionName y versionCode.
+def assert_versions_synced!
+  a = android_versions
+  i = ios_versions
+  if a[:name] != i[:name] || a[:code] != i[:code]
+    UI.user_error!("❌ Versiones DESINCRONIZADAS:\n" \
+      "   Android: #{a[:name]} (#{a[:code]})\n" \
+      "   iOS:     #{i[:name]} (#{i[:code]})\n" \
+      "   Deben ser IGUALES en ambas plataformas antes de publicar.")
+  end
+  UI.success("✅ Versión sincronizada: #{a[:name]} (build #{a[:code]})")
+  a
+end
+
+# Regla: notas de release en español, obligatorias para publicar.
+def release_notes_es!
+  unless File.exist?(repo_path(RELEASE_NOTES_ES))
+    UI.user_error!("❌ Falta el archivo de notas de release: #{RELEASE_NOTES_ES}")
+  end
+  notes = File.read(repo_path(RELEASE_NOTES_ES)).strip
+  if notes.empty?
+    UI.user_error!("❌ #{RELEASE_NOTES_ES} está vacío. Escribe las notas en español, simples y en puntos.")
+  end
+  # Google Play rechaza notas de más de 500 caracteres (y lo hace al final,
+  # después de compilar las dos plataformas).
+  if notes.length > 500
+    UI.user_error!("❌ #{RELEASE_NOTES_ES} tiene #{notes.length} caracteres; Google Play admite como máximo 500.")
+  end
+  notes
+end
+
+def write_play_changelog(version_code, notes)
+  dir = repo_path("fastlane/metadata/android/#{PLAY_LOCALE}/changelogs")
+  FileUtils.mkdir_p(dir)
+  File.write("#{dir}/#{version_code}.txt", notes)
+end
+
+def write_appstore_notes(notes)
+  dir = repo_path("fastlane/metadata/#{APPSTORE_LOCALE}")
+  FileUtils.mkdir_p(dir)
+  File.write("#{dir}/release_notes.txt", notes)
+end
+
+# ---------------------------------------------------------------------------
+# CAPTURAS DEL IPHONE DUO (deliver no conoce este tipo de pantalla)
+# ---------------------------------------------------------------------------
+IPHONE_DUO_SCREENSHOTS = "fastlane/screenshots/es-MX/APP_IPHONE_DUO"
+IPHONE_DUO_SIZES = [[1398, 2034], [2034, 1398], [2007, 2853], [2853, 2007]].freeze
+
+def upload_iphone_duo_screenshots!(version_string)
+  require "fastimage"
+  require "deliver"
+  files = Dir[repo_path("#{IPHONE_DUO_SCREENSHOTS}/*.png")].sort
+  if files.empty?
+    UI.important("Sin capturas del iPhone Duo en #{IPHONE_DUO_SCREENSHOTS}; no se suben.")
+    return
+  end
+  UI.user_error!("App Store Connect admite como máximo 10 capturas por set (hay #{files.size}).") if files.size > 10
+  files.each do |f|
+    size = FastImage.size(f)
+    UI.user_error!("#{File.basename(f)} mide #{size&.join('x')}; el iPhone Duo admite #{IPHONE_DUO_SIZES.map { |x| x.join('x') }.join(', ')}.") unless IPHONE_DUO_SIZES.include?(size)
+  end
+
+  asc_api_key
+  app = Spaceship::ConnectAPI::App.find(IOS_BUNDLE_ID)
+  version = app.get_app_store_versions(filter: { platform: "IOS", versionString: version_string }).first
+  UI.user_error!("No existe la versión iOS #{version_string} en App Store Connect.") unless version
+  loc = version.get_app_store_version_localizations.find { |l| l.locale == APPSTORE_LOCALE }
+  UI.user_error!("La versión #{version_string} no tiene la localización #{APPSTORE_LOCALE}.") unless loc
+
+  type = Spaceship::ConnectAPI::AppScreenshotSet::DisplayType::APP_IPHONE_DUO
+  set = loc.get_app_screenshot_sets.find { |x| x.screenshot_display_type == type } ||
+        loc.create_app_screenshot_set(attributes: { screenshotDisplayType: type })
+  local = files.map { |f| Deliver::UploadScreenshots.calculate_checksum(f) }
+  remote = (set.app_screenshots || []).map(&:source_file_checksum)
+  if local == remote
+    UI.success("✅ Capturas del iPhone Duo ya al día en #{version_string} (#{files.size}).")
+    return
+  end
+  (set.app_screenshots || []).each(&:delete!)
+  files.each do |f|
+    set.upload_screenshot(path: f, wait_for_processing: true)
+    UI.message("  ↑ #{File.basename(f)}")
+  end
+  UI.success("✅ Capturas del iPhone Duo subidas a #{version_string}")
+end
+
+# ---------------------------------------------------------------------------
+# LANE GENÉRICO DE VALIDACIÓN (no sube nada)
+# ---------------------------------------------------------------------------
+desc "Valida versiones sincronizadas Android/iOS y notas de release"
+lane :validate do
+  assert_versions_synced!
+  release_notes_es!
+  UI.success("✅ Todas las validaciones de release OK")
+end
+
+# ---------------------------------------------------------------------------
+# RELEASE COMPLETA A PRODUCCIÓN (Android + iOS, sincronizadas)
+#   1) valida  2) compila AMBAS (falla temprano)  3) sube AMBAS
+# ---------------------------------------------------------------------------
+desc "Release a producción en AMBAS plataformas (valida, compila las dos y sube las dos)"
+lane :release_all do
+  # 1) Validaciones obligatorias
+  version = assert_versions_synced!
+  notes = release_notes_es!
+
+  # 2) Compilar AMBAS antes de subir nada (si alguna falla, no se sube nada)
+  UI.header("Compilando Android (AAB)")
+  gradle(task: ":composeApp:bundleRelease", project_dir: ROOT)
+  aab_path = lane_context[SharedValues::GRADLE_ALL_AAB_OUTPUT_PATHS]&.first ||
+             lane_context[SharedValues::GRADLE_AAB_OUTPUT_PATH]
+  UI.user_error!("No se generó el AAB de Android.") if aab_path.nil? || !File.exist?(aab_path)
+
+  UI.header("Compilando iOS (.ipa)")
+  ios_signing!
+  build_app(ios_build_options)
+  ipa_path = lane_context[SharedValues::IPA_OUTPUT_PATH]
+  UI.user_error!("No se generó el .ipa de iOS.") if ipa_path.nil? || !File.exist?(ipa_path)
+
+  # 3) Subir AMBAS
+  UI.header("Subiendo Android a Google Play (producción)")
+  write_play_changelog(version[:code], notes)
+  upload_to_play_store(
+    package_name: ANDROID_PACKAGE,
+    track: "production",
+    release_status: "completed",
+    aab: aab_path,
+    json_key: ENV.fetch("SUPPLY_JSON_KEY"),
+    metadata_path: repo_path("fastlane/metadata/android"),
+    skip_upload_apk: true,
+    skip_upload_metadata: true,
+    skip_upload_changelogs: false,
+    skip_upload_images: true,
+    skip_upload_screenshots: true
+  )
+
+  UI.header("Subiendo iOS a App Store Connect")
+  write_appstore_notes(notes)
+  upload_to_app_store(
+    api_key: asc_api_key,
+    ipa: ipa_path,
+    submit_for_review: false,
+    automatic_release: false,
+    force: true,
+    skip_screenshots: true,
+    skip_metadata: false,
+    metadata_path: repo_path("fastlane/metadata"),
+    run_precheck_before_submit: false,
+    precheck_include_in_app_purchases: false
+  )
+
+  UI.success("🚀 Release #{version[:name]} (#{version[:code]}) publicada en Android e iOS")
+end
+
+# ===========================================================================
+# ANDROID
+# ===========================================================================
+platform :android do
+
+  desc "Compila el AAB de release firmado (Gradle)"
+  lane :build do
+    gradle(task: ":composeApp:bundleRelease", project_dir: ROOT)
+  end
+
+  desc "Sube el AAB a Google Play. Parámetros: track, release_status, changelog"
+  lane :deploy do |options|
+    build
+    aab_path = lane_context[SharedValues::GRADLE_ALL_AAB_OUTPUT_PATHS]&.first ||
+               lane_context[SharedValues::GRADLE_AAB_OUTPUT_PATH]
+    UI.user_error!("No se encontró el AAB generado por Gradle.") if aab_path.nil? || !File.exist?(aab_path)
+
+    changelog = options[:changelog]
+    write_play_changelog(android_versions[:code], changelog) if changelog
+
+    upload_to_play_store(
+      package_name: ANDROID_PACKAGE,
+      track: options[:track] || "internal",
+      release_status: options[:release_status] || "completed",
+      aab: aab_path,
+      json_key: ENV.fetch("SUPPLY_JSON_KEY"),
+      metadata_path: repo_path("fastlane/metadata/android"),
+      skip_upload_apk: true,
+      skip_upload_metadata: true,
+      skip_upload_changelogs: changelog.nil?,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+
+  desc "Sube al track interno de pruebas"
+  lane :internal do
+    deploy(track: "internal", changelog: release_notes_es!)
+  end
+
+  desc "Sube al track de beta (pruebas abiertas/cerradas)"
+  lane :beta do
+    deploy(track: "beta", changelog: release_notes_es!)
+  end
+
+  desc "Sube a PRODUCCIÓN (valida versiones + notas)"
+  lane :production do
+    assert_versions_synced!
+    deploy(track: "production", changelog: release_notes_es!)
+  end
+  desc "Sube las capturas de la ficha de Google Play (teléfono, 7\" y 10\"); nada más"
+  lane :screenshots do
+    upload_to_play_store(
+      package_name: ANDROID_PACKAGE,
+      json_key: ENV.fetch("SUPPLY_JSON_KEY"),
+      metadata_path: repo_path("fastlane/metadata/android"),
+      skip_upload_aab: true,
+      skip_upload_apk: true,
+      skip_upload_metadata: true,
+      skip_upload_changelogs: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: false,
+      sync_image_upload: true
+    )
+  end
+end
+
+# ===========================================================================
+# iOS
+# ===========================================================================
+platform :ios do
+
+  desc "Instala el certificado Apple Distribution y el perfil de App Store (crea solo lo que falte; no revoca nada)"
+  lane :signing do
+    ios_signing!
+  end
+
+  desc "Compila el .ipa de release (App Store)"
+  lane :build do
+    ios_signing!
+    build_app(ios_build_options)
+  end
+
+  desc "Compila y sube a TestFlight (incluye notas si existen)"
+  lane :beta do
+    build
+    notes = File.exist?(repo_path(RELEASE_NOTES_ES)) ? release_notes_es! : nil
+    upload_to_testflight(
+      api_key: asc_api_key,
+      app_identifier: IOS_BUNDLE_ID,
+      skip_waiting_for_build_processing: true,
+      changelog: notes
+    )
+  end
+
+  desc "Sube a App Store Connect (valida versiones + notas; no envía a revisión)"
+  lane :release do
+    assert_versions_synced!
+    notes = release_notes_es!
+    write_appstore_notes(notes)
+
+    build
+    upload_to_app_store(
+      api_key: asc_api_key,
+      submit_for_review: false,
+      automatic_release: false,
+      force: true,
+      skip_screenshots: true,
+      skip_metadata: false,
+      metadata_path: repo_path("fastlane/metadata"),
+      run_precheck_before_submit: false,
+      precheck_include_in_app_purchases: false
+    )
+  end
+
+  desc "Sube las capturas de App Store (iPhone, iPad y iPhone Duo) a la versión en preparación; nada más"
+  lane :screenshots do
+    version = ios_versions[:name]
+    upload_to_app_store(
+      api_key: asc_api_key,
+      app_identifier: IOS_BUNDLE_ID,
+      app_version: version,
+      skip_binary_upload: true,
+      skip_metadata: true,
+      skip_screenshots: false,
+      screenshots_path: repo_path("fastlane/screenshots"),
+      overwrite_screenshots: true,
+      submit_for_review: false,
+      force: true,
+      run_precheck_before_submit: false
+    )
+    upload_iphone_duo_screenshots!(version)
+  end
+
+  desc "Sólo el set del iPhone Duo"
+  lane :iphone_duo_screenshots do |options|
+    upload_iphone_duo_screenshots!(options[:version] || ios_versions[:name])
+  end
+end

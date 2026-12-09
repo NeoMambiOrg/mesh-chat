@@ -1,0 +1,56 @@
+name: Release
+
+# Push a tag such as v1.5.0 to build an unsigned release APK and create a
+# GitHub Release with the matching CHANGELOG section. Store uploads are done by
+# maintainers with fastlane (see RELEASING.md); no signing keys are used here.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Check version matches tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          NAME=$(grep -E '^\s*versionName = ' composeApp/build.gradle.kts | head -1 | sed -E 's/.*"(.*)".*/\1/')
+          if [ "$VERSION" != "$NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match versionName $NAME" >&2
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build and test
+        run: ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleRelease --stacktrace
+
+      - name: Extract release notes
+        run: |
+          awk -v v="$VERSION" '
+            index($0, "## [" v " ") == 1 || index($0, "## [" v "]") == 1 { on=1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > release-notes.md
+          test -s release-notes.md || echo "See CHANGELOG.md." > release-notes.md
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp composeApp/build/outputs/apk/release/composeApp-release-unsigned.apk "mesh-chat-$VERSION-unsigned.apk"
+          gh release create "$GITHUB_REF_NAME" \
+            --title "Mesh Chat $VERSION" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            "mesh-chat-$VERSION-unsigned.apk"

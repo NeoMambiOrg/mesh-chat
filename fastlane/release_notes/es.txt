@@ -1,0 +1,4 @@
+• Mesh Chat ahora es software libre (GPL) y usa el SDK abierto Freedom Mesh.
+• Nuevo lector de códigos QR que no depende de servicios de Google.
+• Sin Firebase: la app no envía analíticas ni informes de fallos.
+• En iPhone ya se leen bien los mensajes comprimidos enviados desde Android.
